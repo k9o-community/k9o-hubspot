@@ -1,0 +1,330 @@
+openapi: "3.1.0"
+info:
+  title: HubSpot Runtime API
+  description: |
+    Runtime API of the HubSpot extension. It serves `GET /sync/status` to the Console page, which returns one connected portal's entity counts and events by type from the project's own tables and makes no HubSpot call, and three operator routes that each make one HubSpot call through the platform's credential egress on the `hubspot-api` role: create a contact, update a deal and send a single email. The credential is bound to the install in the Console and added by the platform; the extension holds none.
+
+    The operator routes need the project role PROJECT_ADMIN. Each builds the HubSpot request only from the fields listed here, and answers ids, times and a send status id only. A request body never changes an install setting and never names a host. The email send answers 403 `K9O_FEATURE_DISABLED` until its install setting is on. Errors from the operator routes have the form `{ "error": { "code", "message", "context" } }`.
+  version: "1.8.2"
+  contact:
+    name: Kilimanjaro
+    url: https://kilimanjaro.dev
+
+servers:
+  - url: "https://{orgSlug}.{apiHost}/@{projectSlug}/extensions/hubspot/v1"
+    description: HubSpot runtime API (project-scoped, v2.5.68 URL grammar)
+    variables:
+      orgSlug:
+        default: "my-org"
+        description: Organisation slug
+      apiHost:
+        default: "api-host"
+        description: The deployment's API host, filled from deployment config by the Console and CLI
+      projectSlug:
+        default: "my-project"
+        description: Project slug (kebab-case; `[a-z][a-z0-9-]{1,62}`)
+
+tags:
+  - name: sync
+    description: Console status
+  - name: contacts
+    description: Create a contact
+  - name: deals
+    description: Update a deal
+  - name: email
+    description: Send a single email
+
+paths:
+
+  /sync/status:
+    get:
+      operationId: sync_status_get
+      x-k9o-method: "sync.status"
+      summary: Get the connection and sync state of one connected HubSpot portal
+      description: Reads the project's own tables; makes no HubSpot call. Never returns tokens, secrets, or record fields.
+      tags: [sync]
+      parameters:
+        - name: hubId
+          in: query
+          required: true
+          description: The connected HubSpot portal id (digits only).
+          schema: { type: string, pattern: "^[1-9][0-9]{0,14}$" }
+      responses:
+        "200":
+          description: Sync state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncState" }
+        "400":
+          description: hubId missing or not a portal id
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+        "404":
+          description: No such HubSpot portal connected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+  /contacts:
+    post:
+      operationId: contacts_create
+      x-k9o-method: "contacts.create"
+      summary: "Create a contact"
+      description: |
+        Creates one contact in HubSpot (one call). Only the listed fields are sent; any other field is ignored. The answer carries the id and the creation time.
+      tags: [contacts]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, maxLength: 254, description: One plain address }
+                firstname: { type: string, minLength: 1, maxLength: 100 }
+                lastname: { type: string, minLength: 1, maxLength: 100 }
+                company: { type: string, minLength: 1, maxLength: 255 }
+                phone: { type: string, minLength: 1, maxLength: 40, pattern: "^[0-9+() .-]*$" }
+      responses:
+        "201":
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: [string, "null"] }
+                  created_at: { type: [string, "null"], format: date-time }
+        "400":
+          description: The request or HubSpot's check of it was refused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "403":
+          description: The role is not enough, or the route's setting is off (K9O_FEATURE_DISABLED)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "404":
+          description: HubSpot has no such record
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "409":
+          description: No HubSpot credential is bound to this install (reason credential_not_bound); nothing was sent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "429":
+          description: This install's per-minute limit is reached (K9O_RATE_LIMITED); nothing was sent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "502":
+          description: HubSpot could not be reached or answered with an error; the status only is given
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "503":
+          description: HubSpot's rate limit was reached, or the install settings or the call counter could not be read
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+  /deals/{deal_id}/update:
+    post:
+      operationId: deals_update
+      x-k9o-method: "deals.update"
+      summary: "Update a deal"
+      description: |
+        Updates the stage, amount or close date of one deal (one call). Send at least one field. The answer carries the id, the update time and the stage.
+      tags: [deals]
+      parameters:
+        - name: deal_id
+          in: path
+          required: true
+          description: The HubSpot deal id (digits)
+          schema: { type: string, pattern: "^[1-9][0-9]{0,17}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dealstage: { type: string, minLength: 1, maxLength: 100 }
+                amount: { type: number, minimum: 0, maximum: 1000000000000 }
+                closedate: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: [string, "null"] }
+                  updated_at: { type: [string, "null"], format: date-time }
+                  dealstage: { type: [string, "null"] }
+        "400":
+          description: The request or HubSpot's check of it was refused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "403":
+          description: The role is not enough, or the route's setting is off (K9O_FEATURE_DISABLED)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "404":
+          description: HubSpot has no such record
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "409":
+          description: No HubSpot credential is bound to this install (reason credential_not_bound); nothing was sent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "429":
+          description: This install's per-minute limit is reached (K9O_RATE_LIMITED); nothing was sent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "502":
+          description: HubSpot could not be reached or answered with an error; the status only is given
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "503":
+          description: HubSpot's rate limit was reached, or the install settings or the call counter could not be read
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+  /email/send:
+    post:
+      operationId: email_send
+      x-k9o-method: "email.send"
+      summary: "Send a single email"
+      description: |
+        Sends one email from a HubSpot template to one address (one call). The From address comes from the template; the body cannot set a sender, a copy or a blind copy. Refused with 403 K9O_FEATURE_DISABLED until the Email sending setting is on.
+      tags: [email]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email_id, to]
+              properties:
+                email_id: { type: integer, minimum: 1 }
+                to: { type: string, maxLength: 254, description: One plain address }
+                contact_properties: { $ref: "#/components/schemas/PropertyMap" }
+                custom_properties: { $ref: "#/components/schemas/PropertyMap" }
+      responses:
+        "200":
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status_id: { type: [string, "null"] }
+        "400":
+          description: The request or HubSpot's check of it was refused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "403":
+          description: The role is not enough, or the route's setting is off (K9O_FEATURE_DISABLED)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "404":
+          description: HubSpot has no such record
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "409":
+          description: No HubSpot credential is bound to this install (reason credential_not_bound); nothing was sent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "429":
+          description: This install's per-minute limit is reached (K9O_RATE_LIMITED); nothing was sent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "502":
+          description: HubSpot could not be reached or answered with an error; the status only is given
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "503":
+          description: HubSpot's rate limit was reached, or the install settings or the call counter could not be read
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+components:
+  schemas:
+
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            context: { type: object, additionalProperties: true }
+
+    PropertyMap:
+      type: object
+      description: At most 20 entries; a name is 1 to 64 letters, digits or underscore; a value is a string of 1 to 500 characters.
+      maxProperties: 20
+      additionalProperties: { type: string, minLength: 1, maxLength: 500 }
+
+    K9oErrorEnvelope:
+      type: object
+      description: |
+        Error body: a code and a message, with an optional correlation id and details.
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        correlationId: { type: string }
+        details:
+          type: object
+          additionalProperties: true
+
+    SyncState:
+      type: object
+      description: Connection and sync state of one connected HubSpot portal, as the Console page reads it. Times are unix seconds.
+      required: [hub_id, hub_domain, contact_count, company_count, deal_count, open_deal_count, ticket_count, per_event_type]
+      properties:
+        hub_id: { type: integer, format: int64 }
+        hub_domain: { type: string }
+        installed_at: { type: integer, format: int64 }
+        last_event_at: { type: integer, format: int64 }
+        last_event_id: { type: integer, format: int64 }
+        lag_seconds: { type: integer }
+        contact_count: { type: integer }
+        company_count: { type: integer }
+        deal_count: { type: integer }
+        open_deal_count: { type: integer }
+        ticket_count: { type: integer }
+        per_event_type:
+          type: array
+          items:
+            type: object
+            required: [subscription_type, events_received]
+            properties:
+              subscription_type: { type: string }
+              events_received: { type: integer }
+              last_event_at: { type: integer, format: int64 }
